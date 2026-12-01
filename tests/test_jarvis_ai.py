@@ -1,0 +1,28 @@
+from types import SimpleNamespace
+
+import jarvis_ai
+
+
+def test_generate_text_keeps_json_mode_when_falling_back(monkeypatch):
+    calls = []
+
+    class Models:
+        def generate_content(self, model, contents, config):
+            calls.append((model, config.response_mime_type))
+            if len(calls) == 1:
+                raise RuntimeError("primary model unavailable")
+            return SimpleNamespace(text='{"reply_text":"Ready."}')
+
+    monkeypatch.setattr(jarvis_ai, "get_gemini_client", lambda: SimpleNamespace(models=Models()))
+
+    result = jarvis_ai.generate_text(
+        ["prompt"],
+        "Return JSON.",
+        response_mime_type="application/json",
+    )
+
+    assert result == '{"reply_text":"Ready."}'
+    assert calls == [
+        ("gemini-3.8-flash", "application/json"),
+        ("gemini-3.5-flash-lite", "application/json"),
+    ]
