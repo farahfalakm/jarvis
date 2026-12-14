@@ -22,7 +22,7 @@ import {
   Upload,
   X,
 } from "lucide-react";
-import { api, assistantChat, imageAsDataUrl, mediaObjectUrl, protectedAudioUrl, searchInspiration } from "./api.js";
+import { API_ORIGIN, api, assistantChat, imageAsDataUrl, mediaObjectUrl, protectedAudioUrl, searchInspiration } from "./api.js";
 
 const navigation = [
   ["Explore", "home"],
@@ -45,6 +45,15 @@ function readSession() {
   }
 }
 
+function speakWithBrowser(text) {
+  if (!text || !("speechSynthesis" in window)) return;
+  window.speechSynthesis.cancel();
+  const utterance = new SpeechSynthesisUtterance(text);
+  utterance.lang = "en-IN";
+  utterance.rate = 0.95;
+  window.speechSynthesis.speak(utterance);
+}
+
 function App() {
   const [session, setSession] = useState(readSession);
   const [page, setPage] = useState("home");
@@ -56,6 +65,36 @@ function App() {
   const [guideRequest, setGuideRequest] = useState(null);
   const [narrationEvent, setNarrationEvent] = useState(null);
   const eventSequence = useRef(0);
+
+  useEffect(() => {
+    const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const searchParams = new URLSearchParams(window.location.search);
+    const token = hashParams.get("token") || searchParams.get("token");
+    const error = hashParams.get("error") || searchParams.get("error");
+
+    if (token) {
+      const nextSession = { access_token: token, token_type: "bearer" };
+      localStorage.setItem("jarvis-session", JSON.stringify(nextSession));
+      setSession(nextSession);
+      setPage("home");
+    } else if (error) {
+      setNotice(error.replace(/\+/g, " "));
+    }
+
+    if (token || error) {
+      hashParams.delete("token");
+      hashParams.delete("error");
+      searchParams.delete("token");
+      searchParams.delete("error");
+      const nextHash = hashParams.toString();
+      const nextSearch = searchParams.toString();
+      window.history.replaceState(
+        {},
+        "",
+        `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ""}${nextHash ? `#${nextHash}` : ""}`,
+      );
+    }
+  }, []);
 
   useEffect(() => {
     if (!session?.access_token) {
@@ -173,17 +212,22 @@ function AuthScreen({ onSignIn }) {
   const [register, setRegister] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmPassword, setConfirmPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
   async function submit(event) {
     event.preventDefault();
+    if (register && password !== confirmPassword) {
+      setError("Passwords do not match.");
+      return;
+    }
     setBusy(true);
     setError("");
     try {
       const result = await api(register ? "/api/auth/register" : "/api/auth/login", {
         method: "POST",
-        body: { email, password },
+        body: { email: email.trim().toLowerCase(), password },
       });
       onSignIn(result);
     } catch (reason) {
@@ -200,7 +244,7 @@ function AuthScreen({ onSignIn }) {
         <div className="auth-copy">
           <p className="eyebrow">STYLE, WITH A POINT OF VIEW</p>
           <h1>Wear what<br /><em>feels like you.</em></h1>
-          <p>Your honest AI stylist, personal wardrobe archive, and shopping accomplice — all in one place.</p>
+          <p>Your women's personal stylist, wardrobe archive, and shopping accomplice — all in one place.</p>
           <div className="auth-orbit"><div className="orbit-orb" /><div className="orbit-ring" /><span>THE JARVIS<br />STYLE UNIVERSE</span></div>
         </div>
         <form className="auth-card" onSubmit={submit}>
@@ -208,9 +252,19 @@ function AuthScreen({ onSignIn }) {
           <h2>{register ? "Make it personal." : "Your style awaits."}</h2>
           <label>Email address<input type="email" autoComplete="email" required value={email} onChange={(event) => setEmail(event.target.value)} placeholder="you@example.com" /></label>
           <label>Password<input type="password" autoComplete={register ? "new-password" : "current-password"} minLength={register ? 8 : undefined} required value={password} onChange={(event) => setPassword(event.target.value)} placeholder={register ? "At least 8 characters" : "Your password"} /></label>
+          {register && <label>Confirm password<input type="password" autoComplete="new-password" minLength={8} required value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} placeholder="Re-enter your password" /></label>}
           {error && <p className="error-text" role="alert">{error}</p>}
           <button className="button button-primary full-width" type="submit" disabled={busy}>{busy ? "One moment…" : register ? "CREATE YOUR ACCOUNT" : "SIGN IN"} <ArrowRight size={15} /></button>
-          <p className="auth-switch">{register ? "Already have a style file?" : "New around here?"} <button type="button" onClick={() => { setRegister(!register); setError(""); }}>{register ? "Sign in" : "Create an account"}</button></p>
+          <div className="auth-divider"><span>OR CONTINUE WITH</span></div>
+          <button
+            className="google-login-button full-width"
+            type="button"
+            onClick={() => { window.location.href = `${API_ORIGIN}/api/auth/google/login`; }}
+          >
+            Continue with Google
+            <ArrowRight size={15} />
+          </button>
+          <p className="auth-switch">{register ? "Already have a style file?" : "New around here?"} <button type="button" onClick={() => { setRegister(!register); setConfirmPassword(""); setError(""); }}>{register ? "Sign in" : "Create an account"}</button></p>
           <p className="microcopy">Your profile and wardrobe are private to your account.</p>
         </form>
       </div>
@@ -398,13 +452,44 @@ function StyleView({ token, notify, uiCommand, onUiCommandHandled, onGuideMe, on
   );
 }
 
+function PinterestCarousel({ items, searchUrl, label = "PINTEREST PICKS" }) {
+  const carouselRef = useRef(null);
+  return (
+    <section className="pinterest-carousel" aria-label="Pinterest inspiration">
+      <div className="pinterest-carousel-heading">
+        <div><span className="eyebrow">{label}</span><span className="pinterest-carousel-count">{items.length ? `${items.length} PINS · TOP RANKED RESULTS` : "PINTEREST INSPIRATION"}</span></div>
+        <div className="pinterest-carousel-controls">
+          <button type="button" aria-label="Previous Pinterest pins" onClick={() => carouselRef.current?.scrollBy({ left: -220, behavior: "smooth" })}><ArrowLeft size={14} /></button>
+          <button type="button" aria-label="Next Pinterest pins" onClick={() => carouselRef.current?.scrollBy({ left: 220, behavior: "smooth" })}><ArrowRight size={14} /></button>
+        </div>
+      </div>
+      {items.length ? (
+        <div className="pinterest-carousel-track" ref={carouselRef}>
+          {items.map((pin, index) => (
+            <a className="pinterest-carousel-card" href={pin.source_url} target="_blank" rel="noreferrer" key={`${pin.image_url}-${index}`}>
+              <img src={pin.image_url} alt={pin.title} loading="lazy" onError={(event) => event.currentTarget.remove()} />
+              <span className="pinterest-carousel-rank">#{index + 1} TOP MATCH</span>
+              <span className="pinterest-carousel-title">{pin.title}</span>
+              {Number.isFinite(pin.popularity_count) && <span className="pinterest-carousel-popularity"><Heart size={11} /> {pin.popularity_count.toLocaleString("en-IN")} SAVES</span>}
+            </a>
+          ))}
+        </div>
+      ) : (
+        <div className="pinterest-carousel-empty">
+          <span>Top Pinterest picks are temporarily unavailable.</span>
+          <a href={searchUrl} target="_blank" rel="noreferrer">BROWSE THIS LOOK ON PINTEREST <ArrowUpRight size={12} /></a>
+        </div>
+      )}
+    </section>
+  );
+}
+
 function LookCard({ look, index, onSave }) {
   return (
     <article className={`look-card look-card-${index + 1}`}>
-      <img className="look-card-image" src={look.image_url} alt={look.title || look.name} loading="lazy" />
-      {look.source_url && <a className="look-inspiration-link" href={look.source_url} target="_blank" rel="noreferrer">VIEW ON PINTEREST / INSPO <ArrowUpRight size={12} /></a>}
       <div className="look-card-top"><span>LOOK 0{index + 1} / {look.aesthetic || "THE EDIT"}</span><button onClick={() => onSave(look)} aria-label={`Save ${look.name}`}><Bookmark size={16} /></button></div>
       <div className="look-card-heading"><h3>{look.name}</h3><strong>₹{look.total_price_inr.toLocaleString("en-IN")}</strong></div>
+      <PinterestCarousel items={look.inspirations || []} searchUrl={look.pinterest_search_url} />
       <div className="look-items">{look.items.map((item, itemIndex) => <div className="look-item" key={`${item.name}-${itemIndex}`}><div className="look-item-mark">{String(itemIndex + 1).padStart(2, "0")}</div><div className="look-item-info"><strong>{item.name}</strong><span>{item.category}</span><div className="item-shop-links">{retailers.map((shop) => <a key={shop} href={item.shopping_links?.[shop]} target="_blank" rel="noreferrer">{shop}<ArrowUpRight size={9} /></a>)}</div></div><b>₹{item.price_inr.toLocaleString("en-IN")}</b></div>)}</div>
       {look.styling_notes?.length > 0 && <p className="look-note"><Sparkles size={14} />{look.styling_notes.join(" ")}</p>}
       <button className="save-look-button" onClick={() => onSave(look)}><Heart size={14} /> SAVE THIS LOOK</button>
@@ -447,7 +532,12 @@ function OutfitCheckView({ token, uiCommand, onUiCommandHandled }) {
     try {
       const response = await api("/api/outfit-check", { method: "POST", token, body });
       setResult(response);
-      setAudioSrc(await protectedAudioUrl(response.audio_url, token));
+      if (response.audio_url) {
+        setAudioSrc(await protectedAudioUrl(response.audio_url, token));
+      } else {
+        setAutoPlayAudio(narrate);
+        if (narrate) speakWithBrowser(response.summary);
+      }
     } catch (reason) {
       setError(reason.message);
     } finally {
@@ -516,6 +606,7 @@ function InspirationView({ token }) {
   const [pins, setPins] = useState([]);
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState([]);
+  const [searchUrl, setSearchUrl] = useState("");
   const [searchError, setSearchError] = useState("");
   const [searchBusy, setSearchBusy] = useState(false);
   const [title, setTitle] = useState("");
@@ -558,6 +649,7 @@ function InspirationView({ token }) {
     try {
       const result = await searchInspiration(query.trim(), token);
       setSearchResults(result.results);
+      setSearchUrl(result.search_url);
     } catch (reason) {
       setSearchError(reason.message);
     } finally {
@@ -574,9 +666,13 @@ function InspirationView({ token }) {
           <form className="inspo-search" onSubmit={search}><label htmlFor="inspo-query">FIND A LOOK THAT FEELS LIKE YOU</label><div><input id="inspo-query" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="e.g. Chennai linen dinner outfit" /><button className="button button-primary" disabled={searchBusy}>{searchBusy ? "SEARCHING…" : "SEARCH"} <Search size={14} /></button></div></form>
           {searchError && <p className="error-text" role="alert">{searchError}</p>}
           {pins.length ? <div className="pin-grid">{pins.map((pin, index) => <article className={`pin-card pin-${index % 3}`} key={pin.id}>
-            {pin.image_id ? <MediaImage mediaId={pin.image_id} token={token} className="pin-image" /> : <img className="pin-image" src={pin.image_url} alt={pin.title} loading="lazy" />}
+            {pin.image_id
+              ? <MediaImage mediaId={pin.image_id} token={token} className="pin-image" />
+              : pin.image_url
+                ? <img className="pin-image" src={pin.image_url} alt={pin.title} loading="lazy" />
+                : <div className="pin-image pin-empty-image"><Bookmark size={22} /><span>Pinterest inspiration</span></div>}
             <div className="pin-card-meta"><h3>{pin.title}</h3><button onClick={() => remove(pin.id)} aria-label={`Remove ${pin.title}`}><X size={15} /></button></div>{pin.notes && <p>{pin.notes}</p>}{pin.source_url && <a href={pin.source_url} target="_blank" rel="noreferrer">OPEN ORIGINAL <ArrowUpRight size={11} /></a>}</article>)}</div> : <div className="board-empty"><div className="empty-image-mark"><ImagePlus size={22} strokeWidth={1} /></div><h3>A blank canvas<br />is a lovely start.</h3><p>Your inspiration pins stay private, safe, and yours.</p><span>NO PINS YET · ADD ONE TO BEGIN</span></div>}
-          {searchResults.length > 0 && <section className="inspo-results"><div className="inspo-results-heading"><span>LIVE SEARCH / {searchResults.length} EDITORIAL FINDS</span><strong>{query}</strong></div><div className="pin-grid">{searchResults.map((item, index) => <article className={`pin-card pin-${index % 3}`} key={`${item.image_url}-${index}`}><a className="inspo-result-image-link" href={item.source_url} target="_blank" rel="noreferrer"><img className="pin-image" src={item.image_url} alt={item.title} loading="lazy" /></a><div className="pin-card-meta"><h3>{item.title}</h3></div><a href={item.source_url} target="_blank" rel="noreferrer">VIEW ON {item.provider === "Pinterest" ? "PINTEREST" : "INSPO"} <ArrowUpRight size={11} /></a></article>)}</div></section>}
+          {searchUrl && <PinterestCarousel items={searchResults} searchUrl={searchUrl} label={`PINTEREST PICKS · ${query}`} />}
         </div>
       </div>
     </section>
@@ -698,6 +794,7 @@ function JessicaConcierge({ token, currentTab, userProfile, onAction, guideReque
   const silenceTimerRef = useRef(null);
   const finalTranscriptRef = useRef("");
   const interimTranscriptRef = useRef("");
+  const micStreamRef = useRef(null);
   const handledGuide = useRef(null);
   const handledNarration = useRef(null);
   const busyRef = useRef(false);
@@ -743,6 +840,8 @@ function JessicaConcierge({ token, currentTab, userProfile, onAction, guideReque
   useEffect(() => () => {
     window.clearTimeout(silenceTimerRef.current);
     recognitionRef.current?.stop();
+    micStreamRef.current?.getTracks().forEach((track) => track.stop());
+    micStreamRef.current = null;
     objectUrls.current.forEach((url) => URL.revokeObjectURL(url));
   }, []);
 
@@ -797,6 +896,8 @@ function JessicaConcierge({ token, currentTab, userProfile, onAction, guideReque
         liveCallRef.current = false;
         setLiveCall(false);
         stopRecognition();
+        micStreamRef.current?.getTracks().forEach((track) => track.stop());
+        micStreamRef.current = null;
         setError("Microphone access stopped. Check your browser permissions and try Live Call again.");
       } else {
         setError("I lost the microphone connection briefly. Jessica will keep trying to listen.");
@@ -821,12 +922,14 @@ function JessicaConcierge({ token, currentTab, userProfile, onAction, guideReque
       setListening(false);
       liveCallRef.current = false;
       setLiveCall(false);
+      micStreamRef.current?.getTracks().forEach((track) => track.stop());
+      micStreamRef.current = null;
       setError("Microphone access couldn't start. Check your browser permissions.");
     }
   }
   startRecognitionRef.current = startLiveRecognition;
 
-  function toggleLiveCall() {
+  async function toggleLiveCall() {
     if (liveCallRef.current) {
       liveCallRef.current = false;
       waitingForAudioRef.current = false;
@@ -835,11 +938,37 @@ function JessicaConcierge({ token, currentTab, userProfile, onAction, guideReque
       finalTranscriptRef.current = "";
       interimTranscriptRef.current = "";
       stopRecognition();
+      micStreamRef.current?.getTracks().forEach((track) => track.stop());
+      micStreamRef.current = null;
       return;
     }
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!Recognition) {
       setError("Live voice calls aren't available in this browser. You can still type to Jessica.");
+      return;
+    }
+    if (!window.isSecureContext) {
+      setError("Live Call needs HTTPS or localhost. Open JARVIS over a secure connection.");
+      return;
+    }
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setError("Microphone access isn't supported in this browser.");
+        return;
+      }
+      micStreamRef.current?.getTracks().forEach((track) => track.stop());
+      micStreamRef.current = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (reason) {
+      const denied = reason?.name === "NotAllowedError" || reason?.name === "PermissionDeniedError";
+      setError(denied
+        ? "Microphone access was denied. Allow microphone access in your browser's site settings, then try again."
+        : "Microphone couldn't start. Check that a microphone is connected and try again.");
       return;
     }
     liveCallRef.current = true;
@@ -922,11 +1051,16 @@ function JessicaConcierge({ token, currentTab, userProfile, onAction, guideReque
           setError(reason.message || "Jessica couldn't complete that style-file update.");
         }
       }
-      const audioObjectUrl = await protectedAudioUrl(response.audio_url, token);
-      objectUrls.current.add(audioObjectUrl);
-      setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, audioSrc: audioObjectUrl } : item));
-      setAudioSrc(audioObjectUrl);
-      audioReady = true;
+      if (response.audio_url) {
+        const audioObjectUrl = await protectedAudioUrl(response.audio_url, token);
+        objectUrls.current.add(audioObjectUrl);
+        setMessages((current) => current.map((item) => item.id === assistantId ? { ...item, audioSrc: audioObjectUrl } : item));
+        setAudioSrc(audioObjectUrl);
+        audioReady = true;
+      } else {
+        if (liveCallRef.current || !options.narrate_only) speakWithBrowser(response.reply_text);
+        audioReady = true;
+      }
     } catch (reason) {
       setError(reason.message || "Jessica couldn't complete that just now.");
     } finally {
